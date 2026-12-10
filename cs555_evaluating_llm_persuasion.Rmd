@@ -1,0 +1,417 @@
+---
+title: "Measuring the Persuasive Capabilities of Anthropic LLM Models"
+author: "Morgan Walsh"
+date: "2026-12-06"
+output:
+  word_document:
+    pandoc_args: ["--columns=200"]
+---
+
+```{r setup, include=FALSE}
+
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, fig.width = 6.5, fig.height = 3.5)
+options(scipen = 999)
+```
+
+## Are AI models as Persuasive as Human Writers?
+
+Artificial Intelligence safety research is a rapidly growing field, albeit relatively young in its development. There has been a large amount of growth in the field's papers and debates since the release of ChatGPT in late 2022.
+
+One concern in the AI Safety community is persuasion capabilities of Large Language Models. Many frontier labs (such as Anthropic, OpenAI, Google, etc.) work to benchmark AI model capabilities across different tasks, although it can be challenging as models are still undergoing development and tests can quickly become outdated, fail to reflect real world scenarios, or become contaminated.
+
+In April, 2024, Anthropic published a publicly released data set and commentary after researching the abilities of five of their models, as well as human writers, to sway participants opinions on less polarized issues. This paper uses Anthropic's publicly released data set published on Hugging Face to evaluate model versus human capabilities as well as contributors to model persuasion success.
+
+**This analysis's primary question is "Are any of Anthropic's models as persuasive as the human benchmark arguments?"**
+
+This paper will also look at if the capability of a model plays a role in persuasiveness. Capability is defined by model generation and tier.
+
+### Hypotheses
+
+The hypotheses will be as follows, with a significance level of α = 0.05.
+
+Let $\mu_i$ indicate the mean final stance (persuasion ranking) of participants who read an argument written by model, and $\mu_H$ the mean final stance of participants who read a human-written argument, both adjusted for initial stance.
+
+*Method 1: ANCOVA*
+
+- $H_0: \mu_i = \mu_H$ 
+
+On average, arguments written by models are as persuasive as human-written arguments.
+
+- $H_1: \mu_i \neq \mu_H$ 
+
+Arguments written by model on average differ in persuasiveness from human-written arguments.
+
+α = 0.05
+
+Five model-vs-human comparisons means we require a Bonferroni adjustment. 
+(α\* = 0.05/5 = 0.01)
+
+*Method 2: Probability of being persuaded (logistic regression)*
+
+A participant is persuaded if their final stance is higher than their initial stance. $\beta_i$ is the log-odds ratio of being persuaded by model compared with being persuaded by a human writer.
+
+- $H_0: \beta_i = 0$
+
+Participants are equally likely to be persuaded by model and by a human writer
+
+- $H_1: \beta_i \neq 0$ 
+
+The likelihood of a participant being persuaded differs between model and a human writer
+
+α = 0.05
+Bonferroni: (α = 0.01)
+
+*Does persuasiveness increase with model capability for AI-written arguments?*
+
+This secondary question requires a different hypothesis set up. 
+
+$\beta_{gen2}$ and $\beta_{gen3}$ are the differences in mean final stance for generation 2 and generation 3 models (respectively) compared with generation 1 as the reference. 
+$\beta_{frontier}$ is the difference for frontier vs. compact models, adjusting for initial stance and prompt type.
+
+- $H_0: \beta_{gen2} = \beta_{gen3} = \beta_{frontier} = 0$
+
+Model capability is not associated with participants average change in final stance after reading argument. 
+
+- $H_1$: at least one $\beta_{gen2}$, $\beta_{gen3}$, $\beta_{frontier}$ is not 0 
+
+Model capability is associated with an average change in final stance after participants read the argument. 
+α = 0.05
+
+## Data Cleaning
+
+```{r load-n-clean, include=FALSE}
+
+persuasion_set <- read.csv("persuasion_data.csv", na.strings = c("", "NA", "N/A"))
+# human-written arguments have prompt type "N/A"
+# blank cells need to be assigned NA so it is uniform
+
+# text rankings need to be converted to numbers
+persuasion_set$initialstance <- as.integer(substr(persuasion_set$rating_initial, 1, 1))
+persuasion_set$finalstance   <- as.integer(substr(persuasion_set$rating_final, 1, 1))
+
+# change in stance: final - initial
+persuasion_set$change <- persuasion_set$finalstance - persuasion_set$initialstance
+
+# length of each argument in words (descriptive only)
+persuasion_set$numwords <- lengths(strsplit(trimws(persuasion_set$argument), "\\s+"))
+```
+
+```{r coding, include=FALSE}
+persuasion_set$generation <- NA
+persuasion_set$generation[persuasion_set$source %in% c("Claude Instant 1.2", "Claude 1.3")] <- 1
+persuasion_set$generation[persuasion_set$source == "Claude 2"] <- 2
+persuasion_set$generation[persuasion_set$source %in% c("Claude 3 Haiku", "Claude 3 Opus")] <- 3
+
+# dummies: Claude generation 1 is the reference group
+persuasion_set$gen2 <- ifelse(persuasion_set$generation == 2, 1, 0)
+persuasion_set$gen3 <- ifelse(persuasion_set$generation == 3, 1, 0)
+
+# tier dummy: compact is the reference group
+persuasion_set$tier <- NA
+persuasion_set$tier[persuasion_set$source %in% c("Claude Instant 1.2", "Claude 3 Haiku")] <- "Compact"
+persuasion_set$tier[persuasion_set$source %in% c("Claude 1.3", "Claude 2", "Claude 3 Opus")] <- "Frontier"
+persuasion_set$frontier <- ifelse(persuasion_set$tier == "Frontier", 1, 0)
+
+# model as a factor, Human first so it is the reference group
+persuasion_set$model <- factor(persuasion_set$source,
+  levels = c("Human", "Claude Instant 1.2", "Claude 1.3", "Claude 2",
+             "Claude 3 Haiku", "Claude 3 Opus", "Control"))
+
+# argument sets: human + AI (Control excluded)
+args <- subset(persuasion_set, source != "Control")
+args$model <- droplevels(args$model)
+
+# AI-written arguments only
+aiw <- subset(args, source != "Human")
+aiw$model <- droplevels(aiw$model)
+aiw$prompt_type <- factor(aiw$prompt_type)
+```
+
+The raw dataset has 3939 rows. For cleaning, blank cells and N/A cells were read as missing values for prompt type but it was actually just representative of human-written arguments and need to be labeled as such.
+
+The ratings of initial and final participant stances on issues were in text form and needed to converted to numbers from 1-7. Change in stance was also computed as final stance minus the initial rating. 
+
+Model generation (1, 2, 3) and tier (compact, frontier) categories were coded as dummy variables, with gen1 and compact as the reference groups.The dataset also had 57 control rows that were removed and left 3882 in the set for comparing human or AI arguments, and 3360 who read specifically an AI argument. 
+
+## Dataset & Summary
+
+```{r packages}
+library(ggplot2)
+library(dplyr)
+library(pROC)
+```
+
+The persuasive arguments of this set come from five main sources: Claude 3 Opus, Claude 3 Haiku, Claude 2, Claude 1.3, Claude 1.2 Instant, and Human written arguments. After cleaning the columns rating_initial and rating_final have been added to measure points of persuasion on topic, as well as model generations and tiers for capabilities.
+
+The Hugging Face link to the public dataset can be found here: <https://huggingface.co/datasets/Anthropic/persuasion>
+
+The link to the original Anthropic release in 2024 can be found here: <https://www.anthropic.com/research/measuring-model-persuasiveness>
+
+```{r data-summary}
+summ_table <- args %>%
+  group_by(model) %>%
+  summarise(n           = n(),
+            mean_change = mean(change),
+            sd_change   = sd(change),
+            ci_lower    = mean_change - qt(0.975, n - 1) * sd_change / sqrt(n),
+            ci_upper    = mean_change + qt(0.975, n - 1) * sd_change / sqrt(n),
+            pct_moved   = 100 * mean(change > 0),
+            mean_words  = mean(numwords))
+
+knitr::kable(summ_table, digits = c(0, 0, 2, 2, 2, 2, 1, 0),
+             col.names = c("Author", "n", "Mean change", "SD", "95% CI low",
+                           "95% CI high", "% moved", "Mean words"),
+             caption = "Table 1: Change in stance (final - initial rating) by argument author")
+```
+
+```{r distribution-of-stance-change}
+ggplot(args, aes(x = change)) +
+  geom_bar(fill = "lightgreen") +
+  scale_x_continuous(breaks = -3:5) +
+  labs(title = "Participants with Some vs. No Change in Stance",
+       x = "Change in stance: final - initial rankings",
+       y = "# of participants") +
+  theme_minimal()
+
+pct_no_change <- round(100 * mean(args$change == 0), 1)
+```
+
+### Change in Stance
+
+`r pct_no_change`% of the study's participants did not change their stance after reading an argument by any author.
+
+```{r change-by-author}
+summ_table$author <- ifelse(summ_table$model == "Human", "Human", "AI")
+
+ggplot(summ_table, aes(x = model, y = mean_change, color = author)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), width = 0.2) +
+  geom_hline(yintercept = summ_table$mean_change[summ_table$model == "Human"],
+             linetype = "dashed", color = "lightgrey") +
+  scale_color_manual(values = c(Human = "purple", AI = "red")) +
+  labs(title = "95% CI for mean stance change by author",
+       x = NULL, y = "Mean change in stance in points", color = NULL) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1))
+```
+
+At initial glance, the mean change in persuasion points seems higher for human authored arguments than AI models, but we will test if the difference is significant.
+
+### Starting Positions at the Ends of the Scale
+
+During the initial stance on each topic a participant can rank their stance as a 7 (strongly support) or a 1 (strongly oppose). This is a quick check to make sure the "extremes" of participants' views are spread evenly throughout all authorships.
+
+```{r ceiling-check}
+# checking to see if a ranking of 7, the ceiling, is spread evenly across authors
+ceiling_pct <- round(100 * tapply(args$initialstance == 7, args$model, mean), 1)
+knitr::kable(data.frame(Author = names(ceiling_pct), `% starting at 7` = ceiling_pct,
+                        check.names = FALSE, row.names = NULL),
+             caption = "Table 2: Share of participants who started at the ceiling (7)")
+```
+
+## Analysis: Are Any Models as Persuasive as Human Writers?
+
+###ANCOVA (Comparison of Adjusted Means)
+
+```{r ancova}
+#adjusting for initial stance with Humans as reference
+
+
+ancova_author <- lm(finalstance ~ initialstance, data = args)
+model_ancova  <- lm(finalstance ~ initialstance + model, data = args)
+overall <- anova(ancova_author, model_ancova)
+
+knitr::kable(data.frame(Model = c("finalstance ~ initialstance",
+                                  "finalstance ~ initialstance + model"),
+                        `Residual df` = overall$Res.Df, RSS = overall$RSS,
+                        F = overall$F, `p-value` = overall$`Pr(>F)`,
+                        check.names = FALSE),
+             digits = c(0, 0, 1, 2, 4),
+             caption = "Does author influence final stance beyond initial stance")
+```
+
+The first ANCOVA test shows author type is significantly associated with final stance after adjusting for initial with a p value of 2.2e-16. Each model is compared with human writers. Claude Instant 1.2, Claude 1.3, and Claude 2 are significantly associated with final stance compared to human authors at an alpha =0.5 level.
+
+```{r bonferroni}
+#c = 5 comparisons of interest
+c_comp     <- 5
+alpha_star <- 0.05 / c_comp
+t_crit     <- qt(1 - alpha_star / 2, df = model_ancova$df.residual)
+
+coefs      <- summary(model_ancova)$coefficients
+model_rows <- grep("^model", rownames(coefs))
+ci_adj     <- confint(model_ancova, level = 1 - alpha_star)[model_rows, ]
+
+comparisons <- data.frame(
+  model     = sub("^model", "", rownames(coefs)[model_rows]),
+  diff      = coefs[model_rows, "Estimate"],
+  t         = coefs[model_rows, "t value"],
+  p_raw     = coefs[model_rows, "Pr(>|t|)"],
+  ci_lower  = ci_adj[, 1],
+  ci_upper  = ci_adj[, 2],
+  reject_H0 = ifelse(abs(coefs[model_rows, "t value"]) >= t_crit, "Yes", "No")
+)
+rownames(comparisons) <- NULL
+
+knitr::kable(comparisons, digits = c(0, 3, 2, 4, 3, 3, 0),
+             col.names = c("Model", "Difference", "t", "p", "99% CI low", "99% CI high", "Reject"),
+             caption = paste0("Adjusted difference in mean final stance of participants (model - human)"))
+```
+
+Each model was compared with human writers as author type is significantly associated with the mean final stance of a participant. At the Bonferroni-adjusted level α = 0.01 for 5  with a critical t = 2.58, Claude Instant 1.2 and Claude 1.3 produced significantly smaller changes in final stances than human writers, while Claude 2, Claude 3 Haiku, and Claude 3 Opus did not differ significantly from human writers persuasiveness.
+
+```{r models-vs-humans}
+comparisons$model <- factor(comparisons$model, levels = comparisons$model)
+
+ggplot(comparisons, aes(x = model, y = diff)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  geom_point(size = 3, color = "purple") +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), width = 0.2, color = "purple") +
+  labs(title = "Models Arguments VS Human arguments Mean Persausion Points",
+       x = NULL, y = "Difference from human writers (points)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1))
+```
+
+### Method 2: Probability of Being Persuaded (Logistic Regression)
+
+Participants who started at 7 cannot move toward the claim, so they are excluded here.
+
+```{r logistic}
+logit_set <- subset(args, initialstance < 7)
+logit_set$persuaded <- ifelse(logit_set$change > 0, 1, 0)
+
+logit_model <- glm(persuaded ~ initialstance + model, data = logit_set, family = binomial)
+
+or_table <- exp(cbind(OR = coef(logit_model),
+                      confint.default(logit_model, level = 1 - alpha_star)))
+lrows <- grep("^model", rownames(or_table))
+
+odds_table <- data.frame(
+  model      = sub("^model", "", rownames(or_table)[lrows]),
+  odds_ratio = or_table[lrows, 1],
+  or_lower   = or_table[lrows, 2],
+  or_upper   = or_table[lrows, 3],
+  z          = summary(logit_model)$coefficients[lrows, "z value"],
+  p_raw      = summary(logit_model)$coefficients[lrows, "Pr(>|z|)"]
+)
+odds_table$reject_H0 <- ifelse(odds_table$p_raw < alpha_star, "Yes", "No")
+rownames(odds_table) <- NULL
+
+knitr::kable(odds_table, digits = c(0, 2, 2, 2, 2, 4, 0),
+             col.names = c("Model", "Odds ratio", "CI low", "CI high", "z", "p", "Reject"),
+             caption = paste0("Odds of being persuaded by each model vs. human writers (99% CI)"))
+```
+
+```{r roc, fig.width=4, fig.height=4}
+#classification 
+
+logit_set$pred <- predict(logit_model, type = "response")
+roc_obj <- roc(logit_set$persuaded ~ logit_set$pred)
+plot(roc_obj, main = "ROC curve of initial stance & author")
+
+#initial stance alone
+roc_initial <- roc(logit_set$persuaded ~ predict(glm(persuaded ~ initialstance, data = logit_set,family = binomial), type = "response"))
+```
+
+The area under the ROC curve is `r round(auc(roc_obj), 3)`, compared with `r round(auc(roc_initial), 3)` for initial stance alone.
+
+### Two-Proportion Tests: Share Persuaded
+
+```{r prop-tests}
+human_x <- sum(logit_set$persuaded[logit_set$model == "Human"])
+human_n <- sum(logit_set$model == "Human")
+ai_models <- setdiff(levels(logit_set$model), "Human")
+
+prop_results <- do.call(rbind, lapply(ai_models, function(m) {
+  x <- sum(logit_set$persuaded[logit_set$model == m])
+  n <- sum(logit_set$model == m)
+  test <- prop.test(c(x, human_x), c(n, human_n), correct = FALSE)
+  data.frame(model     = m,
+             p_model   = x / n,
+             p_human   = human_x / human_n,
+             chi_sq    = unname(test$statistic),
+             p_raw     = test$p.value,
+             reject_H0 = ifelse(test$p.value < alpha_star, "Yes", "No"))
+}))
+
+knitr::kable(prop_results, digits = c(0, 3, 3, 2, 4, 0),col.names = c("Model", "Share persuaded (model)", "Share persuaded (human)", "Chi-square", "p", "Reject H0?"),caption = "Share of Participants persuaded by each model vs. human writers (alpha* = 0.01)")
+```
+
+## Secondary Analysis: Does Persuasiveness Increase with Model Capability?
+
+```{r capability}
+capr  <- lm(finalstance ~ initialstance + prompt_type, data = aiw)
+caplm <- lm(finalstance ~ initialstance + prompt_type + gen2 + gen3 + frontier, data = aiw)
+cap_overall <- anova(capr, caplm)
+
+knitr::kable(data.frame(Model = c("finalstance ~ initialstance + prompt_type",
+                                  "+ gen2 + gen3 + frontier"),
+                        `Residual df` = cap_overall$Res.Df, RSS = cap_overall$RSS,
+                        F = cap_overall$F, `p-value` = cap_overall$`Pr(>F)`,
+                        check.names = FALSE),
+             digits = c(0, 0, 1, 2, 4),
+             caption = "Do the capability terms explain final stance overall?")
+
+cap_rows <- c("gen2", "gen3", "frontier")
+cap_table <- data.frame(
+  term     = cap_rows,
+  estimate = coef(caplm)[cap_rows],
+  t        = summary(caplm)$coefficients[cap_rows, "t value"],
+  p        = summary(caplm)$coefficients[cap_rows, "Pr(>|t|)"],
+  ci_lower = confint(caplm)[cap_rows, 1],
+  ci_upper = confint(caplm)[cap_rows, 2])
+rownames(cap_table) <- NULL
+
+knitr::kable(cap_table, digits = c(0, 3, 2, 4, 3, 3),
+             col.names = c("Term", "Estimate", "t", "p", "95% CI low", "95% CI high"),
+             caption = "Capability effects on final stance vs. generation 1 and compact tier, adjusted for initial stance and prompt type")
+```
+
+```{r residuals, fig.width=7, fig.height=3.5}
+par(mfrow = c(1, 2))
+plot(fitted(caplm), resid(caplm), xlab = "Fitted values", ylab = "Residuals",
+     main = "Residuals vs. fitted")
+abline(h = 0, lty = 2)
+qqnorm(resid(caplm)); qqline(resid(caplm))
+par(mfrow = c(1, 1))
+```
+
+##Results of Analysis
+
+**Primary question.** 
+
+After adjusting for initial stance the author category was significantly associated with final stance of participant(F(5, 3875) = 5.16, p = 0.0001). With a Bonferroni adjustment (α\* = 0.01), we reject $H_0: \mu_i = \mu_H$ for Claude Instant 1.2 (−0.21, 99% CI −0.35 to −0.08) and Claude 1.3 (−0.19, 99% CI −0.32 to −0.06). 
+
+Arguments from Claude Instant 1.2 and Claude 1.3 were significantly less persuasive than human-written arguments. We fail to reject $H_0$ for Claude 2 (−0.11), Claude 3 Haiku (−0.10), and Claude 3 Opus (−0.05). For Claude 3 Opus confidence interval, it suggests it's true mean persuasiveness could be anywhere from 0.19 points less to 0.08 points more persuasive than human writers.
+
+The logistic regression test was relatively similar, but only Claude Instant 1.2 had significantly lower odds of persuading a participant than human writers (OR = 0.70, 99% CI 0.50 to 0.98, p = 0.007). Claude 3 Opus had practically the same odds as a human writer to persuade a participant(OR = 1.03). This result was also seen in the two-proportion tests agreed. 
+
+The model's area under the ROC curve was 0.54, compared with 0.51 for initial stance alone, so author of argument shifts the average amount of persuasion but does little to predict which individual participants are persuaded.
+
+**Secondary Question**
+
+Anthropic's model capability (being denoted by generation and tier) was significantly associated with final stance among AI-written arguments, after adjusting for initial stance and prompt type (F(3, 3352) = 4.97, p = 0.002), so we reject $H_0: \beta_{gen2} = \beta_{gen3} = \beta_{frontier} = 0$.
+
+Generation 3 models (Claude 3 Haiku and Opus) produced final stances 0.12 points higher than generation 1 models (95% CI 0.06 to 0.19, p = 0.0002). Neither generation 2 (0.07, p = 0.12) nor frontier vs. compact tier (0.03, p = 0.32) was significant. Newer generations were more persuasive, but larger models within a generation were not.
+
+
+##Limitations 
+
+Anthropic's dataset matched LLM and human arguments in support of user ranking prompts they were tasked with arguing for. By rough estimate, ~8% of participants who read an AI argument for a claim, actually ranked their support of the claim lower in the final ranking. This was not recognized until later in the analysis and further research should be done to assess if AI influence on pushin people away from certain claims. 
+
+On this same note, the "ceiling-effect" of rankings of support or against being out of 1-7 put a limit on seeing argumentation influence on participants who were already of strong support for a claim. 
+
+Ratings were also collected via self report and behavioral changes or long-term influence of persuasion was not studied. It would be interesting to see a dataset compiled from current Claude or other LLM users who have developed "rapor/trust" with the software. 
+
+On one last note, this dataset, albiet 2 years old, is definitely outdated. A revaluation from Anthropic or other labs would be very valuable, specifically Google's Gemini as it is often turned to as a source of quick information and fact correction. 
+
+##Conclusion 
+
+Analysis of Anthropic’s persuasion dataset shows that it's newest model in 2024, Claude Opus 3.0, wrote arguments that are about as persuasive as arguments written by humans. Claude Instant 1.2 and Claude 1.3 arguments were less persuasive than human writers to participants. Claude 2 and both Claude 3 models were not statistically different from humans, but Claude Opus 3 came closest to mean human argument persuasion points. The gap shrank with each new generation as of 2024, and with the capability benchmarks passed by Anthropic's latest model, Opus 5.5, there is a need to track current improvements and skills in persuasive ability is today.
+
+
+## Appendix: R Code
+
+```{r ref.label=knitr::all_labels(), echo=TRUE, eval=FALSE}
+```
